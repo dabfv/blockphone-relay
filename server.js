@@ -120,8 +120,9 @@ function pushPresence(uuid) {
 }
 function contactList(uuid) {
   const u = user(uuid);
-  return u.contacts.map(c => Object.assign(publicUser(c), { since: (u.since || {})[c] || 0 }));
+  return u.contacts.map(c => Object.assign(publicUser(c), { since: (u.since || {})[c] || 0, mutual: mutual(uuid, c) }));
 }
+function mutual(a, b) { const A = user(a), B = user(b); return !!A && !!B && A.contacts.includes(b) && B.contacts.includes(a); }
 function requestsFor(uuid) {
   const me = user(uuid);
   const declined = me.declined || [];
@@ -400,13 +401,19 @@ async function onMessage(ws, uuid, msg) {
         if (me.declined) me.declined = me.declined.filter(d => d !== u.uuid);
         const them = user(u.uuid);
         if (them.declined) them.declined = them.declined.filter(d => d !== uuid);
-        if (isOnline(u.uuid)) sendTo(u.uuid, { t: 'requests', requests: requestsFor(u.uuid), from: publicUser(uuid) });
+        if (them.contacts.includes(uuid)) {
+          if (isOnline(u.uuid)) {
+            sendTo(u.uuid, { t: 'contacts', contacts: contactList(u.uuid), requests: requestsFor(u.uuid) });
+            sendTo(u.uuid, { t: 'notice', text: `${me.name} accepted your contact request` });
+          }
+        } else if (isOnline(u.uuid)) sendTo(u.uuid, { t: 'requests', requests: requestsFor(u.uuid), from: publicUser(uuid) });
       }
       save();
       return ws.send(JSON.stringify({ t: 'contacts', contacts: contactList(uuid), requests: requestsFor(uuid) }));
     }
     case 'remove_contact': {
       me.contacts = me.contacts.filter(c => c !== normUuid(msg.uuid)); save();
+      { const o = normUuid(msg.uuid); if (isOnline(o) && user(o)) sendTo(o, { t: 'contacts', contacts: contactList(o), requests: requestsFor(o) }); }
       return ws.send(JSON.stringify({ t: 'contacts', contacts: contactList(uuid), requests: requestsFor(uuid) }));
     }
     case 'decline_request': {
@@ -419,6 +426,7 @@ async function onMessage(ws, uuid, msg) {
     case 'open_dm': {
       let target = msg.uuid ? user(normUuid(msg.uuid)) : await lookupName(msg.name);
       if (!target) return ws.send(JSON.stringify({ t: 'notice', text: `${msg.name || 'That player'} hasn't used BlockPhone yet` }));
+      if (target.uuid !== uuid && !mutual(uuid, target.uuid)) return ws.send(JSON.stringify({ t: 'notice', text: me.contacts.includes(target.uuid) ? `${target.name} has to accept your contact request first` : `Add ${target.name} as a contact first` }));
       const c = dmBetween(uuid, target.uuid);
       ws.send(JSON.stringify({ t: 'conv', conv: convView(c, uuid), open: true }));
       if (msg.call) startCall(uuid, c, !!msg.video);
@@ -463,6 +471,7 @@ async function onMessage(ws, uuid, msg) {
     case 'send': {
       const c = requireConv(uuid, msg.conv);
       if (c.type === 'channel' && !ADMINS.has(uuid)) throw new Error('only admins can post here');
+      if (c.type === 'dm') { const o = c.members.find(m => m !== uuid); if (o && !mutual(uuid, o)) return ws.send(JSON.stringify({ t: 'notice', text: 'You both need to accept each other as contacts first' })); }
       const text = String(msg.text || '').slice(0, MAX_TEXT);
       const image = typeof msg.image === 'string' && msg.image.length <= MAX_IMAGE_B64 ? msg.image : null;
       if (!text.trim() && !image) return;
@@ -480,7 +489,11 @@ async function onMessage(ws, uuid, msg) {
       for (const m of convMembers(c)) if (m !== uuid && c.type !== 'channel') sendTo(m, { t: 'typing', conv: c.id, name: me.name });
       return;
     }
-    case 'call_start': { const c = requireConv(uuid, msg.conv); if (c.type === 'channel') return; return startCall(uuid, c, !!msg.video); }
+    case 'call_start': {
+      const c = requireConv(uuid, msg.conv); if (c.type === 'channel') return;
+      if (c.type === 'dm') { const o = c.members.find(m => m !== uuid); if (o && !mutual(uuid, o)) return ws.send(JSON.stringify({ t: 'notice', text: 'You both need to accept each other as contacts first' })); }
+      return startCall(uuid, c, !!msg.video);
+    }
     case 'call_join': { const k = calls.get(msg.id); if (!k) return ws.send(JSON.stringify({ t: 'call_ended', id: msg.id })); requireConv(uuid, k.conv); return joinCall(uuid, k); }
     case 'call_decline': {
       const k = calls.get(msg.id); if (!k) return;
