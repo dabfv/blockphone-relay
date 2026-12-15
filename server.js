@@ -118,12 +118,24 @@ function pushPresence(uuid) {
   const pu = publicUser(uuid);
   for (const w of watchers) if (isOnline(w)) sendTo(w, { t: 'presence', user: pu });
 }
+function contactList(uuid) {
+  const u = user(uuid);
+  return u.contacts.map(c => Object.assign(publicUser(c), { since: (u.since || {})[c] || 0 }));
+}
+function requestsFor(uuid) {
+  const me = user(uuid);
+  const declined = me.declined || [];
+  return Object.values(db.users)
+    .filter(u => u.uuid !== uuid && u.contacts.includes(uuid) && !me.contacts.includes(u.uuid) && !declined.includes(u.uuid))
+    .map(u => publicUser(u.uuid));
+}
 function fullState(uuid) {
   const u = user(uuid);
   return {
     t: 'state',
     me: { uuid, name: u.name, admin: ADMINS.has(uuid), bio: u.bio, shareServer: !!u.shareServer },
-    contacts: u.contacts.map(publicUser),
+    contacts: contactList(uuid),
+    requests: requestsFor(uuid),
     convs: Object.values(db.convs).filter(c => convMembers(c).includes(uuid)).map(c => convView(c, uuid))
       .sort((a, b) => ((b.last && b.last.ts) || 0) - ((a.last && a.last.ts) || 0)),
     lives: liveList(),
@@ -382,13 +394,27 @@ async function onMessage(ws, uuid, msg) {
     case 'add_contact': {
       const u = await lookupName(msg.name);
       if (!u) return ws.send(JSON.stringify({ t: 'notice', text: `${msg.name} hasn't used BlockPhone yet` }));
-      if (u.uuid !== uuid && !me.contacts.includes(u.uuid)) me.contacts.push(u.uuid);
+      if (u.uuid !== uuid && !me.contacts.includes(u.uuid)) {
+        me.contacts.push(u.uuid);
+        me.since = me.since || {}; me.since[u.uuid] = Date.now();
+        if (me.declined) me.declined = me.declined.filter(d => d !== u.uuid);
+        const them = user(u.uuid);
+        if (them.declined) them.declined = them.declined.filter(d => d !== uuid);
+        if (isOnline(u.uuid)) sendTo(u.uuid, { t: 'requests', requests: requestsFor(u.uuid), from: publicUser(uuid) });
+      }
       save();
-      return ws.send(JSON.stringify({ t: 'contacts', contacts: me.contacts.map(publicUser) }));
+      return ws.send(JSON.stringify({ t: 'contacts', contacts: contactList(uuid), requests: requestsFor(uuid) }));
     }
     case 'remove_contact': {
       me.contacts = me.contacts.filter(c => c !== normUuid(msg.uuid)); save();
-      return ws.send(JSON.stringify({ t: 'contacts', contacts: me.contacts.map(publicUser) }));
+      return ws.send(JSON.stringify({ t: 'contacts', contacts: contactList(uuid), requests: requestsFor(uuid) }));
+    }
+    case 'decline_request': {
+      const d = normUuid(msg.uuid);
+      me.declined = me.declined || [];
+      if (!me.declined.includes(d)) me.declined.push(d);
+      save();
+      return ws.send(JSON.stringify({ t: 'requests', requests: requestsFor(uuid) }));
     }
     case 'open_dm': {
       let target = msg.uuid ? user(normUuid(msg.uuid)) : await lookupName(msg.name);
