@@ -1,0 +1,17 @@
+{
+  "name": "blockphone-relay",
+  "version": "1.0.0",
+  "description": "Relay server for the BlockPhone Minecraft mod",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js"
+  },
+  "author": "RealDabMC",
+  "dependencies": {
+    "pngjs": "^7.0.0",
+    "ws": "^8.23.2"
+  },
+  "engines": {
+    "node": ">=18"
+  }
+}
