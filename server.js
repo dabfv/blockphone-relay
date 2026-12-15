@@ -221,7 +221,7 @@ wss.on('connection', (ws) => {
       if (isBinary) return onBinary(ws, data);
       const msg = JSON.parse(data.toString());
       if (!ws.uuid) return await onUnauthed(ws, msg);
-      onMessage(ws, ws.uuid, msg);
+      await onMessage(ws, ws.uuid, msg);
     } catch (e) {
       try { ws.send(JSON.stringify({ t: 'error', error: String(e.message || e) })); } catch (_) {}
     }
@@ -284,6 +284,20 @@ function requireConv(uuid, id) {
   const c = db.convs[id];
   if (!c || !convMembers(c).includes(uuid)) throw new Error('no such chat');
   return c;
+}
+async function lookupName(name) {
+  name = String(name || '').trim();
+  if (!/^[A-Za-z0-9_]{1,16}$/.test(name)) return null;
+  const known = findUserByName(name);
+  if (known) return known;
+  try {
+    const r = await fetch('https://api.mojang.com/users/profiles/minecraft/' + encodeURIComponent(name));
+    if (r.status !== 200) return null;
+    const j = await r.json();
+    const u = ensureUser(normUuid(j.id), j.name);
+    save();
+    return u;
+  } catch (_) { return null; }
 }
 function findUserByName(name) {
   name = String(name || '').toLowerCase();
@@ -351,7 +365,7 @@ function stopLive(uuid) {
   broadcastLives();
 }
 
-function onMessage(ws, uuid, msg) {
+async function onMessage(ws, uuid, msg) {
   const me = user(uuid);
   switch (msg.t) {
     case 'state': return ws.send(JSON.stringify(fullState(uuid)));
@@ -366,7 +380,7 @@ function onMessage(ws, uuid, msg) {
       return ws.send(JSON.stringify(fullState(uuid)));
     }
     case 'add_contact': {
-      const u = findUserByName(msg.name);
+      const u = await lookupName(msg.name);
       if (!u) return ws.send(JSON.stringify({ t: 'notice', text: `${msg.name} hasn't used BlockPhone yet` }));
       if (u.uuid !== uuid && !me.contacts.includes(u.uuid)) me.contacts.push(u.uuid);
       save();
@@ -377,7 +391,7 @@ function onMessage(ws, uuid, msg) {
       return ws.send(JSON.stringify({ t: 'contacts', contacts: me.contacts.map(publicUser) }));
     }
     case 'open_dm': {
-      let target = msg.uuid ? user(normUuid(msg.uuid)) : findUserByName(msg.name);
+      let target = msg.uuid ? user(normUuid(msg.uuid)) : await lookupName(msg.name);
       if (!target) return ws.send(JSON.stringify({ t: 'notice', text: `${msg.name || 'That player'} hasn't used BlockPhone yet` }));
       const c = dmBetween(uuid, target.uuid);
       ws.send(JSON.stringify({ t: 'conv', conv: convView(c, uuid), open: true }));
@@ -396,7 +410,7 @@ function onMessage(ws, uuid, msg) {
     }
     case 'group_add': {
       const c = requireConv(uuid, msg.conv); if (c.type !== 'group') return;
-      const u = user(normUuid(msg.uuid)) || findUserByName(msg.name);
+      const u = user(normUuid(msg.uuid)) || await lookupName(msg.name);
       if (!u) return ws.send(JSON.stringify({ t: 'notice', text: `${msg.name} hasn't used BlockPhone yet` }));
       if (!c.members.includes(u.uuid)) { c.members.push(u.uuid); postMessage(c, uuid, { text: `${me.name} added ${u.name}`, kind: 'system' }); }
       return pushConv(c);
